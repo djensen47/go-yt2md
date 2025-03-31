@@ -1,0 +1,30 @@
+# Go specific
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Go workspace file
+go.work
+
+# IDE specific
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Project specific
+app/yt2md
+*.md
+!README.md
+
+# Dependencies
+vendor/
+
+# Environment files
+.env
+.env.local 
