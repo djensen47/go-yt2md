@@ -1,6 +1,8 @@
 package yt2md
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,19 +13,25 @@ import (
 
 	"github.com/djensen47/go-yt2md/internal"
 	"github.com/gosimple/slug"
+
+	gen "github.com/google/generative-ai-go/genai"
+
+	"google.golang.org/api/option"
+	"google.golang.org/genai"
 )
 
 const markdownTemplate = `---
-title: {{.Title}}
-date: {{.Date}}
-date_added: {{.DateAdded}}
-video_id: {{.VideoID}}
-video_url: {{.VideoURL}}
-channel_name: {{.ChannelName}}
-channel_url: {{.ChannelURL}}
-image: {{.Image}}
-summary: {{.Summary}}
-slug: {{.Slug}}
+title: "{{.Title}}"
+date: "{{.Date}}"
+date_added: "{{.DateAdded}}"
+video_id: "{{.VideoID}}"
+video_url: "{{.VideoURL}}"
+channel_name: "{{.ChannelName}}"
+channel_url: "{{.ChannelURL}}"
+channel_slug: "{{.ChannelSlug}}"
+image: "{{.Image}}"
+summary: "{{.Summary}}"
+slug: "{{.Slug}}"
 ---
 
 # {{.Title}}
@@ -32,14 +40,70 @@ slug: {{.Slug}}
 
 Watch the video on [YouTube]({{.VideoURL}})`
 
+const geminiPrompt = `
+You are a helpful assistant that summarizes YouTube videos when provided with a URL and title from a YouTube video. Be sure to use Google search to enhance your response.
+
+For the following video, provide two summaries of the video.
+Video:
+- URL: https://www.youtube.com/watch?v=b94E3ahrDj4
+- Title: Axis and Allies 2024 World Championships - Semi Final 2
+
+The response should be in markdown format.
+
+First summary:
+- Short summary of the video no more than 150-160 characters.
+- Text only with no special formatting
+- The heading should be "# Short Summary"
+
+Second summary:
+- Detailed summary of the video no more than 300 words
+- Include the main points of the video and interesting details
+- Markdown formatting is allowed
+- No footnote links
+- If the video has a host or commentators or guests, be sure to mention their names
+- If the video is a tournament or event, be sure to mention the name of the event
+- If the video involved a specific game, be sure to mention the name of the game
+- The heading should be "# Detailed Summary"
+
+
+`
+
+const geminiPrompt2 = `
+You are a helpful assistant that summarizes YouTube videos when provided with a URL and title from a YouTube video.
+
+For the following video, provide two summaries of the video.
+Video:
+- URL: {{ .URL }}
+- Title: {{ .Title }}
+
+The response should be in json format.
+
+First summary:
+- Short summary of the video no more than 150-160 characters.
+- Text only with no special formatting
+- The field name should be "shortSummary"
+
+Second summary:
+- Detailed summary of the video no more than 300 words
+- Include the main points of the video and interesting details
+- Markdown formatting is allowed
+- No footnote links
+- If the video has a host or commentators or guests, be sure to mention their names
+- If the video is a tournament or event, be sure to mention the name of the event
+- If the video involved a specific game, be sure to mention the name of the game
+- The field name should be "detailedSummary"
+`
+
 // YT2MD is the main interface for the YouTube to Markdown converter
 type YT2MD interface {
 	// Convert processes the YouTube URL and generates markdown content
 	Convert() error
 	// GetVideoData returns the processed video data
 	GetVideoData() *VideoData
-	// SetAPIKey sets the YouTube API key
-	SetAPIKey(key string) YT2MD
+	// SetYouTubeAPIKey sets the YouTube API key
+	SetYouTubeAPIKey(key string) YT2MD
+	// SetGeminiAPIKey sets the Gemini API key
+	SetGeminiAPIKey(key string) YT2MD
 	// SetOutputFilename sets the output filename path
 	SetOutputFilename(path string) YT2MD
 	// SetURL sets the YouTube URL to process
@@ -54,6 +118,7 @@ type VideoData struct {
 	VideoURL    string
 	ChannelName string
 	ChannelURL  string
+	ChannelSlug string
 	Image       string
 	Summary     string
 	Description string
@@ -62,12 +127,12 @@ type VideoData struct {
 
 // yt2md is the implementation of the YT2MD interface
 type yt2md struct {
-	client     internal.YouTubeClient
-	template   string
-	outputFile string
-	videoData  *VideoData
-	url        string
-	apiKey     string
+	client        internal.YouTubeClient
+	outputFile    string
+	videoData     *VideoData
+	url           string
+	youTubeApiKey string
+	geminiApiKey  string
 }
 
 // New creates a new YT2MD instance
@@ -77,9 +142,15 @@ func New() YT2MD {
 	}
 }
 
-// SetAPIKey sets the YouTube API key
-func (y *yt2md) SetAPIKey(key string) YT2MD {
-	y.apiKey = key
+// SetYouTubeAPIKey sets the YouTube API key
+func (y *yt2md) SetYouTubeAPIKey(key string) YT2MD {
+	y.youTubeApiKey = key
+	return y
+}
+
+// SetGeminiAPIKey sets the Gemini API key
+func (y *yt2md) SetGeminiAPIKey(key string) YT2MD {
+	y.geminiApiKey = key
 	return y
 }
 
@@ -100,12 +171,13 @@ func (y *yt2md) Convert() error {
 	if y.url == "" {
 		return fmt.Errorf("URL is required")
 	}
-	if y.apiKey == "" {
-		return fmt.Errorf("API key is required")
+
+	if y.youTubeApiKey == "" {
+		return fmt.Errorf("YouTube API key is required")
 	}
 
 	// Initialize YouTube client only when needed
-	y.client = internal.NewYouTubeClient(y.apiKey)
+	y.client = internal.NewYouTubeClient(y.youTubeApiKey)
 
 	videoID, err := extractVideoID(y.url)
 	if err != nil {
@@ -120,12 +192,15 @@ func (y *yt2md) Convert() error {
 	// Process the data for template
 	y.videoData = y.processVideoData(data)
 
-	// If no output file specified, create one from the title
+	// If no output file specified, create one from the title in the channel slug directory
 	if y.outputFile == "" {
-		y.outputFile = fmt.Sprintf("%s.md", y.videoData.Slug)
+		// Create the channel directory path
+		channelDir := y.videoData.ChannelSlug
+		// Create the full output path including the channel directory
+		y.outputFile = filepath.Join(channelDir, fmt.Sprintf("%s.md", y.videoData.Slug))
 	}
 
-	// Ensure the output directory exists
+	// Ensure the output directory exists (including channel subdirectory)
 	if err := os.MkdirAll(filepath.Dir(y.outputFile), 0755); err != nil {
 		return fmt.Errorf("failed to create output directory: %w", err)
 	}
@@ -164,8 +239,9 @@ func (y *yt2md) processVideoData(data *internal.YouTubeData) *VideoData {
 	videoURL := fmt.Sprintf("https://www.youtube.com/watch?v=%s", data.VideoID)
 	channelURL := fmt.Sprintf("https://www.youtube.com/channel/%s", data.ChannelID)
 
-	// Generate slug
+	// Generate slugs
 	videoSlug := slug.Make(data.Title)
+	channelSlug := slug.Make(data.ChannelName)
 
 	// Truncate summary for frontmatter
 	truncatedSummary := truncateText(data.Description, 160)
@@ -177,11 +253,135 @@ func (y *yt2md) processVideoData(data *internal.YouTubeData) *VideoData {
 		VideoURL:    videoURL,
 		ChannelName: data.ChannelName,
 		ChannelURL:  channelURL,
+		ChannelSlug: channelSlug,
 		Image:       data.Image,
 		Summary:     truncatedSummary,
 		Description: data.Description,
 		Slug:        videoSlug,
 	}
+}
+
+func (y *yt2md) generateSummaries(url string, title string) (longSummary string, shortSummary string, err error) {
+	// merge the url and title into the prompt using golang template
+	tmpl, err := template.New("prompt").Parse(geminiPrompt2)
+	if err != nil {
+		return "", "", fmt.Errorf("error parsing template: %w", err)
+	}
+
+	var prompt strings.Builder
+	tmpl.Execute(&prompt, map[string]string{"URL": url, "Title": title})
+
+	if y.geminiApiKey == "" {
+		return "", "", fmt.Errorf("gemini API key is required")
+	}
+
+	strResult, err := y.genAIRequest(prompt.String())
+	if err != nil {
+		return "", "", fmt.Errorf("error generating content: %w", err)
+	}
+
+	strResult = strings.TrimSpace(strResult)
+	// check if the response starts with "```json" and ends with "```"
+	// if it does, remove the ```json and ```, but trim the whitespace first
+	if strings.HasPrefix(strResult, "```json") && strings.HasSuffix(strResult, "```") {
+		strResult = strResult[len("```json") : len(strResult)-len("```")]
+	}
+	strResult = strings.TrimSpace(strResult)
+
+	fmt.Println(strResult)
+
+	// parse the result as json object with 2 fields: shortSummary and detailedSummary
+	var resultObj map[string]string
+	if err := json.Unmarshal([]byte(strResult), &resultObj); err != nil {
+		return "", "", fmt.Errorf("error unmarshalling result: %w", err)
+	}
+
+	return resultObj["shortSummary"], resultObj["detailedSummary"], nil
+}
+
+func (y *yt2md) genAIRequest(prompt string) (string, error) {
+	ctx := context.Background()
+	client, err := genai.NewClient(ctx, &genai.ClientConfig{
+		APIKey:  y.geminiApiKey,
+		Backend: genai.BackendGeminiAPI,
+	})
+	if err != nil {
+		return "", fmt.Errorf("error creating client: %w", err)
+	}
+
+	modelName := "gemini-1.5-flash"
+	temperature := float32(1.0)
+	topK := float32(40.0)
+	topP := float32(0.95)
+	maxOutputTokens := int32(8192)
+
+	config := &genai.GenerateContentConfig{
+		Temperature:     &temperature,
+		TopK:            &topK,
+		TopP:            &topP,
+		MaxOutputTokens: maxOutputTokens,
+		Tools: []*genai.Tool{
+			{GoogleSearchRetrieval: &genai.GoogleSearchRetrieval{}},
+		},
+	}
+
+	contents := genai.Text(prompt)
+	resp, err := client.Models.GenerateContent(ctx, modelName, contents, config)
+	if err != nil {
+		return "", fmt.Errorf("error generating content: %w", err)
+	}
+
+	strResult := strings.TrimSpace(resp.Text())
+	/*
+		var strResult strings.Builder
+		for result, err := range client.Models.GenerateContentStream(
+			ctx,
+			modelName,
+			contents,
+			config,
+		) {
+			if err != nil {
+				return "", fmt.Errorf("error generating content: %w", err)
+			}
+			strResult.WriteString(result.Text())
+		}
+	*/
+	return strResult, nil
+}
+
+func (y *yt2md) genAIRequest2(prompt string) (string, error) {
+	ctx := context.Background()
+	client, err := gen.NewClient(ctx, option.WithAPIKey(y.geminiApiKey))
+	if err != nil {
+		return "", fmt.Errorf("error creating client: %w", err)
+	}
+	defer client.Close()
+
+	model := client.GenerativeModel("gemini-1.5-flash-8b")
+	model.SetTemperature(1)
+	model.SetTopK(40)
+	model.SetTopP(0.95)
+	model.SetMaxOutputTokens(8192)
+	model.ResponseMIMEType = "text/plain"
+	model.Tools = []*gen.Tool{
+		// {GoogleSearch: &gen.GoogleSearch{}},
+	}
+
+	session := model.StartChat()
+	session.History = []*gen.Content{}
+
+	resp, err := session.SendMessage(ctx, gen.Text(prompt))
+	if err != nil {
+		return "", fmt.Errorf("error sending message: %w", err)
+	}
+
+	var result strings.Builder
+	for _, part := range resp.Candidates[0].Content.Parts {
+		if text, ok := part.(gen.Text); ok {
+			result.WriteString(string(text))
+		}
+	}
+	return result.String(), nil
 }
 
 // generateMarkdown creates the markdown content with frontmatter
@@ -190,6 +390,11 @@ func (y *yt2md) generateMarkdown(data *VideoData) string {
 	if err != nil {
 		// In a real application, we might want to handle this error differently
 		return fmt.Sprintf("Error parsing template: %v", err)
+	}
+
+	shortSummary, detailedSummary, err := y.generateSummaries(y.url, data.Title)
+	if err != nil {
+		return fmt.Sprintf("Error generating summaries: %v", err)
 	}
 
 	var content strings.Builder
@@ -214,8 +419,8 @@ func (y *yt2md) generateMarkdown(data *VideoData) string {
 		ChannelName: data.ChannelName,
 		ChannelURL:  data.ChannelURL,
 		Image:       data.Image,
-		Summary:     data.Summary,
-		Description: data.Description,
+		Summary:     shortSummary,
+		Description: detailedSummary,
 		Slug:        data.Slug,
 	}); err != nil {
 		return fmt.Sprintf("Error executing template: %v", err)
