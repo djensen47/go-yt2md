@@ -21,13 +21,14 @@ type youTubeClientImpl struct {
 
 // YouTubeData represents the raw data retrieved from YouTube API
 type YouTubeData struct {
-	Title       string
-	Date        string
-	VideoID     string
-	ChannelID   string
-	ChannelName string
-	Image       string
-	Description string
+	Title              string
+	Date               string
+	VideoID            string
+	ChannelID          string
+	ChannelName        string
+	ChannelDescription string
+	Image              string
+	Description        string
 }
 
 // NewYouTubeClient creates a new YouTube client instance
@@ -42,20 +43,21 @@ func NewYouTubeClient(apiKey string) YouTubeClient {
 
 // GetVideoData retrieves video data from YouTube API
 func (c *youTubeClientImpl) GetVideoData(videoID string) (*YouTubeData, error) {
-	url := fmt.Sprintf("%s/videos", c.baseURL)
-	resp, err := c.client.R().
+	// First get the video data
+	videoURL := fmt.Sprintf("%s/videos", c.baseURL)
+	videoResp, err := c.client.R().
 		SetQueryParams(map[string]string{
 			"part": "snippet",
 			"id":   videoID,
 			"key":  c.apiKey,
 		}).
-		Get(url)
+		Get(videoURL)
 
 	if err != nil {
-		return nil, fmt.Errorf("failed to make API request: %w", err)
+		return nil, fmt.Errorf("failed to make video API request: %w", err)
 	}
 
-	var result struct {
+	var videoResult struct {
 		Items []struct {
 			Snippet struct {
 				Title        string `json:"title"`
@@ -72,24 +74,55 @@ func (c *youTubeClientImpl) GetVideoData(videoID string) (*YouTubeData, error) {
 		} `json:"items"`
 	}
 
-	if err := json.Unmarshal(resp.Body(), &result); err != nil {
-		return nil, fmt.Errorf("failed to parse API response: %w", err)
+	if err := json.Unmarshal(videoResp.Body(), &videoResult); err != nil {
+		return nil, fmt.Errorf("failed to parse video API response: %w", err)
 	}
 
-	if len(result.Items) == 0 {
+	if len(videoResult.Items) == 0 {
 		return nil, fmt.Errorf("no video found with ID: %s", videoID)
 	}
 
-	item := result.Items[0]
+	item := videoResult.Items[0]
 	snippet := item.Snippet
 
+	// Now get the channel data
+	channelURL := fmt.Sprintf("%s/channels", c.baseURL)
+	channelResp, err := c.client.R().
+		SetQueryParams(map[string]string{
+			"part": "snippet",
+			"id":   snippet.ChannelID,
+			"key":  c.apiKey,
+		}).
+		Get(channelURL)
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to make channel API request: %w", err)
+	}
+
+	var channelResult struct {
+		Items []struct {
+			Snippet struct {
+				Description string `json:"description"`
+			} `json:"snippet"`
+		} `json:"items"`
+	}
+
+	if err := json.Unmarshal(channelResp.Body(), &channelResult); err != nil {
+		return nil, fmt.Errorf("failed to parse channel API response: %w", err)
+	}
+
+	if len(channelResult.Items) == 0 {
+		return nil, fmt.Errorf("no channel found with ID: %s", snippet.ChannelID)
+	}
+
 	return &YouTubeData{
-		Title:       snippet.Title,
-		Date:        snippet.PublishedAt,
-		VideoID:     videoID,
-		ChannelName: snippet.ChannelTitle,
-		ChannelID:   snippet.ChannelID,
-		Image:       snippet.Thumbnails.High.URL,
-		Description: snippet.Description,
+		Title:              snippet.Title,
+		Date:               snippet.PublishedAt,
+		VideoID:            videoID,
+		ChannelName:        snippet.ChannelTitle,
+		ChannelID:          snippet.ChannelID,
+		ChannelDescription: channelResult.Items[0].Snippet.Description,
+		Image:              snippet.Thumbnails.High.URL,
+		Description:        snippet.Description,
 	}, nil
 }

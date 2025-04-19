@@ -29,12 +29,11 @@ video_url: "{{.VideoURL}}"
 channel_name: "{{.ChannelName}}"
 channel_url: "{{.ChannelURL}}"
 channel_slug: "{{.ChannelSlug}}"
+channel_description: "{{.ChannelDescription}}"
 image: "{{.Image}}"
 summary: "{{.Summary}}"
 slug: "{{.Slug}}"
 ---
-
-# {{.Title}}
 
 {{.Description}}
 
@@ -112,17 +111,18 @@ type YT2MD interface {
 
 // ProcessedVideoData represents the processed data ready for template use
 type VideoData struct {
-	Title       string
-	Date        string
-	VideoID     string
-	VideoURL    string
-	ChannelName string
-	ChannelURL  string
-	ChannelSlug string
-	Image       string
-	Summary     string
-	Description string
-	Slug        string
+	Title              string
+	Date               string
+	VideoID            string
+	VideoURL           string
+	ChannelName        string
+	ChannelURL         string
+	ChannelSlug        string
+	ChannelDescription string
+	Image              string
+	Summary            string
+	Description        string
+	Slug               string
 }
 
 // yt2md is the implementation of the YT2MD interface
@@ -247,17 +247,18 @@ func (y *yt2md) processVideoData(data *internal.YouTubeData) *VideoData {
 	truncatedSummary := truncateText(data.Description, 160)
 
 	return &VideoData{
-		Title:       data.Title,
-		Date:        formattedDate,
-		VideoID:     data.VideoID,
-		VideoURL:    videoURL,
-		ChannelName: data.ChannelName,
-		ChannelURL:  channelURL,
-		ChannelSlug: channelSlug,
-		Image:       data.Image,
-		Summary:     truncatedSummary,
-		Description: data.Description,
-		Slug:        videoSlug,
+		Title:              data.Title,
+		Date:               formattedDate,
+		VideoID:            data.VideoID,
+		VideoURL:           videoURL,
+		ChannelName:        data.ChannelName,
+		ChannelURL:         channelURL,
+		ChannelSlug:        channelSlug,
+		ChannelDescription: data.ChannelDescription,
+		Image:              data.Image,
+		Summary:            truncatedSummary,
+		Description:        data.Description,
+		Slug:               videoSlug,
 	}
 }
 
