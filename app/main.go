@@ -5,10 +5,16 @@ import (
 	"os"
 
 	lib "github.com/djensen47/go-yt2md"
+	"github.com/joho/godotenv"
 	cli "github.com/urfave/cli/v2"
 )
 
 func main() {
+	// Load environment variables from .env file
+	if err := godotenv.Load(); err != nil {
+		fmt.Println("Error loading .env file")
+	}
+
 	app := &cli.App{
 		Name:  "yt2md",
 		Usage: "Convert YouTube videos to markdown with frontmatter",
@@ -18,6 +24,14 @@ func main() {
 				Aliases:  []string{"k"},
 				Usage:    "YouTube API key",
 				Required: true,
+				EnvVars:  []string{"YOUTUBE_API_KEY"},
+			},
+			&cli.StringFlag{
+				Name:     "gemini-key",
+				Aliases:  []string{"g"},
+				Usage:    "Gemini API key",
+				Required: true,
+				EnvVars:  []string{"GEMINI_API_KEY"},
 			},
 			&cli.StringFlag{
 				Name:    "output",
@@ -32,10 +46,12 @@ func main() {
 				return fmt.Errorf("YouTube URL is required")
 			}
 			url := c.Args().First()
-
+			fmt.Println("YouTube API key:", c.String("api-key"))
+			fmt.Println("Gemini API key:", c.String("gemini-key"))
 			// Create YT2MD instance
 			converter := lib.New().
-				SetAPIKey(c.String("api-key")).
+				SetYouTubeAPIKey(c.String("api-key")).
+				SetGeminiAPIKey(c.String("gemini-key")).
 				SetURL(url)
 
 			// Set output file if provided
